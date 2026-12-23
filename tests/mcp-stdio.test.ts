@@ -174,4 +174,37 @@ describe('bin/embersynth-mcp.ts over stdio', () => {
     expect(child.exitCode).toBe(0);
     expect(await new Response(child.stderr).text()).toContain('embersynth-mcp: ready (stdio)');
   }, 15_000);
+
+  // Since SDK 1.30.0 the server transport closes itself when one message
+  // overflows its 10 MiB read buffer. Without handlers in the bin the
+  // process then exited 0 with nothing on stderr.
+  test('exits non-zero and says why when one message overflows the stdio read buffer', async () => {
+    const child = spawnMcp();
+    const client = new Client({ name: 'stdio-test-client', version: '0.0.0' });
+    await client.connect(new ChildStdioTransport(child));
+
+    const oversized = serializeMessage({
+      jsonrpc: '2.0',
+      id: 99,
+      method: 'tools/call',
+      params: {
+        name: 'embersynth.route.simulate',
+        arguments: { messages: [{ role: 'user', content: 'x'.repeat(11 * 1024 * 1024) }] },
+      },
+    });
+    try {
+      child.stdin.write(oversized);
+      await child.stdin.flush();
+    } catch {
+      // The server stops reading once the cap is hit, so the tail of the
+      // message may meet a closed pipe.
+    }
+
+    expect(await waitForExit(child)).toBe('exited');
+    expect(child.signalCode).toBeNull();
+    expect(child.exitCode).toBe(1);
+    const stderr = await new Response(child.stderr).text();
+    expect(stderr).toContain('embersynth-mcp: error ReadBuffer exceeded maximum size of 10485760 bytes');
+    expect(stderr).toContain('embersynth-mcp: transport closed, exiting');
+  }, 15_000);
 });
