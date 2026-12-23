@@ -129,7 +129,7 @@ describe('/v1/responses streaming delivery', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  test('a truncated upstream still delivers response.created and output_item.added', async () => {
+  test('a truncated upstream delivers every event produced before it and ends the body cleanly', async () => {
     registerAdapter(new TruncatingAdapter());
     const node = makeNode('mock-truncating');
     const res = await handleResponses(makeRequest(), makeConfig(node), makeRegistry(node));
@@ -137,11 +137,15 @@ describe('/v1/responses streaming delivery', () => {
     await settle();
     const { text, failure } = await drain(res);
 
+    // The missing response.completed marks the truncation; the body itself
+    // ends without an error so Bun.serve writes every queued event (#3).
+    expect(failure).toBe(null);
     expect(text).toContain('event: response.created');
     expect(text).toContain('event: response.output_item.added');
+    expect(text).toContain('"delta":"Hello"');
+    expect(text).toContain('"delta":" trunc"');
+    expect(text).not.toContain('response.output_text.done');
     expect(text).not.toContain('response.completed');
-    expect(failure).toBeInstanceOf(Error);
-    expect((failure as Error).message).toBe('truncated');
   });
 
   test('a complete upstream still ends with response.completed and closes cleanly', async () => {

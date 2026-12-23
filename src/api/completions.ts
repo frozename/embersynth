@@ -2,6 +2,8 @@ import type { ChatCompletionRequest, ChatCompletionResponse, EmberSynthConfig } 
 import type { NodeRegistry } from '../registry/registry.js';
 import type { TraceContext } from '../tracing/context.js';
 import { route, routeStreaming } from '../router/index.js';
+import { log } from '../logger/index.js';
+import { toSseBody } from './sse-body.js';
 
 function generateId(): string {
   return `chatcmpl-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -88,7 +90,17 @@ export async function handleCompletions(
       'X-EmberSynth-Profile': result.result.plan.profileId,
     });
 
-    return new Response(result.result.stream, { headers });
+    const planId = result.result.plan.id;
+    // #3: a truncated final stage ends the body cleanly without [DONE], so the
+    // chunks streamed before it still reach the client.
+    const sseBody = toSseBody(result.result.stream, (err) => {
+      log.warn('chat completion stream ended before upstream completion', {
+        planId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+
+    return new Response(sseBody, { headers });
   }
 
   // ── Non-streaming path ──
