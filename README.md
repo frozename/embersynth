@@ -459,6 +459,12 @@ See `src/mcp/server.ts` for the tool surface. Audit + content
 envelopes reuse `@nova/mcp-shared` so the records interoperate with
 llamactl and sirius audit trails.
 
+Diagnostics go to stderr. The server exits with status 0 when the
+client closes stdin. A single JSON-RPC message over 10 MiB exceeds the
+MCP SDK's stdio read buffer and closes the transport. The server then
+writes `embersynth-mcp: transport closed, exiting` to stderr and exits
+with status 1.
+
 ## Family
 
 Part of the llamactl family:
