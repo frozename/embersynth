@@ -12,6 +12,8 @@ import type { TestHarness } from './mock-server.js';
  *   - truncation before the first content falls back to the next
  *     streaming candidate
  *   - /v1/responses emits no response.completed over a truncating node
+ *   - every chunk produced before the truncation still reaches the
+ *     client, and the body then ends cleanly (#3)
  */
 
 let harness: TestHarness;
@@ -57,25 +59,28 @@ const HEALTHY_STREAM =
   sseChunk({}, 'stop') +
   'data: [DONE]\n\n';
 
-/**
- * Read an SSE response body to natural end OR stream error — a
- * truncated upstream surfaces as a body-level failure; we keep
- * whatever bytes arrived before it.
- */
-async function readSseBody(res: Response): Promise<string> {
+interface SseBody {
+  text: string;
+  /** Message of a body-level failure, or null when the body ended cleanly. */
+  error: string | null;
+}
+
+/** Read an SSE response body to its end, keeping any body-level failure. */
+async function readSseBody(res: Response): Promise<SseBody> {
   const reader = res.body!.getReader();
   const decoder = new TextDecoder();
   let text = '';
+  let error: string | null = null;
   try {
     while (true) {
       const { done, value } = await reader.read();
       if (done) break;
       text += decoder.decode(value, { stream: true });
     }
-  } catch {
-    // stream errored mid-body — expected for truncation cases
+  } catch (err) {
+    error = err instanceof Error ? err.message : String(err);
   }
-  return text;
+  return { text, error };
 }
 
 describe('streaming terminal honesty', () => {
@@ -99,10 +104,13 @@ describe('streaming terminal honesty', () => {
     });
 
     expect(res.status).toBe(200);
-    const body = await readSseBody(res);
-    expect(body).toContain('Hello');
-    expect(body).not.toContain('data: [DONE]');
-    expect(body).not.toContain('"finish_reason":"stop"');
+    const { text, error } = await readSseBody(res);
+    expect(error).toBeNull();
+    expect(text).toContain('"role":"assistant"');
+    expect(text).toContain('"content":"Hello"');
+    expect(text).toContain('"content":" trunc"');
+    expect(text).not.toContain('data: [DONE]');
+    expect(text).not.toContain('"finish_reason":"stop"');
   });
 
   test('truncation before first content falls back to the next streaming candidate', async () => {
@@ -136,10 +144,11 @@ describe('streaming terminal honesty', () => {
     });
 
     expect(res.status).toBe(200);
-    const body = await readSseBody(res);
-    expect(body).toContain('Fallback streamed');
-    expect(body).toContain('"finish_reason":"stop"');
-    expect(body).toContain('data: [DONE]');
+    const { text, error } = await readSseBody(res);
+    expect(error).toBeNull();
+    expect(text).toContain('Fallback streamed');
+    expect(text).toContain('"finish_reason":"stop"');
+    expect(text).toContain('data: [DONE]');
 
     // Both nodes were contacted: primary truncated, backup served.
     const primaryReqs = harness.mockNodes[0]!.requestLog.filter(
@@ -172,8 +181,13 @@ describe('streaming terminal honesty', () => {
     });
 
     expect(res.status).toBe(200);
-    const body = await readSseBody(res);
-    expect(body).toContain('response.created');
-    expect(body).not.toContain('response.completed');
+    const { text, error } = await readSseBody(res);
+    expect(error).toBeNull();
+    expect(text).toContain('event: response.created');
+    expect(text).toContain('event: response.output_item.added');
+    expect(text).toContain('"delta":"Hello"');
+    expect(text).toContain('"delta":" trunc"');
+    expect(text).not.toContain('response.output_text.done');
+    expect(text).not.toContain('response.completed');
   });
 });
