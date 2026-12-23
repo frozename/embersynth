@@ -218,7 +218,23 @@ function optionalServerFields(
   return fields;
 }
 
+export interface ConfigLoadReport {
+  /** The config exactly as loadConfig returns it, with later duplicate node definitions dropped. */
+  config: EmberSynthConfig;
+  /** The id of every dropped node definition, in file order (an id defined three times appears twice). */
+  duplicateNodeIds: string[];
+}
+
 export function loadConfig(configPath?: string): EmberSynthConfig {
+  return loadConfigWithReport(configPath).config;
+}
+
+/**
+ * Load the config and also report what the load silently fixed up, so
+ * check-config can fail on it while the server keeps loading such a config
+ * with only a warning.
+ */
+export function loadConfigWithReport(configPath?: string): ConfigLoadReport {
   if (configPath && !existsSync(configPath)) {
     throw new Error(`Config file not found: ${configPath}`);
   }
@@ -270,13 +286,17 @@ export function loadConfig(configPath?: string): EmberSynthConfig {
 
   // Deduplicate nodes — keep first occurrence of each ID
   const seenNodeIds = new Set<string>();
+  const duplicateNodeIds: string[] = [];
   config.nodes = config.nodes.filter((node) => {
-    if (seenNodeIds.has(node.id)) return false;
+    if (seenNodeIds.has(node.id)) {
+      duplicateNodeIds.push(node.id);
+      return false;
+    }
     seenNodeIds.add(node.id);
     return true;
   });
 
-  return config;
+  return { config, duplicateNodeIds };
 }
 
 export function resolveProfileFromModel(

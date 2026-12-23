@@ -1,4 +1,5 @@
-import { loadConfig } from '../config/loader.js';
+import { loadConfigWithReport } from '../config/loader.js';
+import type { ConfigLoadReport } from '../config/loader.js';
 import { NodeRegistry } from '../registry/registry.js';
 import { getAdapter } from '../adapters/index.js';
 import type { EmberSynthConfig, NodeDefinition, HealthStatus } from '../types/index.js';
@@ -55,9 +56,12 @@ async function main() {
 }
 
 function loadAndReport(configPath?: string): EmberSynthConfig {
+  return loadWithReportOrExit(configPath).config;
+}
+
+function loadWithReportOrExit(configPath?: string): ConfigLoadReport {
   try {
-    const config = loadConfig(configPath);
-    return config;
+    return loadConfigWithReport(configPath);
   } catch (err) {
     console.error(`Failed to load config: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
@@ -105,18 +109,17 @@ async function cmdStatus(configPath?: string) {
 }
 
 async function cmdCheckConfig(configPath?: string) {
-  const config = loadAndReport(configPath);
+  const { config, duplicateNodeIds } = loadWithReportOrExit(configPath);
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  // Check nodes
-  const nodeIds = new Set<string>();
-  for (const node of config.nodes) {
-    if (nodeIds.has(node.id)) {
-      errors.push(`Duplicate node ID: ${node.id}`);
-    }
-    nodeIds.add(node.id);
+  // config.nodes is already deduplicated, so duplicates come from the load report.
+  for (const id of duplicateNodeIds) {
+    errors.push(`Duplicate node ID: ${id}`);
+  }
 
+  // Check nodes
+  for (const node of config.nodes) {
     if (!node.endpoint) {
       errors.push(`Node "${node.id}" has no endpoint`);
     }
