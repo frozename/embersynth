@@ -178,6 +178,14 @@ coordinated bump on the llamactl side will silently drop telemetry.
 - If the final node's adapter doesn't support streaming, fall back
   to a single SSE chunk carrying the full buffered response.
 - Responses API streaming wraps SSE in Responses event format.
+- A truncated final stage (upstream EOF without `[DONE]` or a
+  finish_reason) never gets a terminal event: no `data: [DONE]`, no
+  finish_reason chunk, no `response.completed`. Inside the router the
+  stream errors (the node is marked unhealthy); at the HTTP boundary
+  `src/api/sse-body.ts` ends the body cleanly instead, because
+  Bun.serve drops unwritten bytes, and on 1.4 the status line too,
+  when a body errors. Clients see every chunk sent before the
+  truncation and no terminal event.
 
 Don't break this contract. Streaming semantics are the most
 fragile part of the router.
