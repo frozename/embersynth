@@ -46,7 +46,7 @@ bun run cli:test-node -- <node-id>
 bun run cli:nodes
 bun run cli:profiles
 
-bun src/mcp/bin/embersynth-mcp.ts  # MCP server
+bun bin/embersynth-mcp.ts  # MCP server
 ```
 
 ## Cross-repo
