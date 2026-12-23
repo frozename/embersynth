@@ -1,6 +1,7 @@
 import { describe, test, expect, beforeEach, afterEach } from 'bun:test';
 import { GenericHttpAdapter } from '../src/adapters/generic-http.js';
 import type { AdapterRequest, EvidenceBundle, NodeDefinition } from '../src/types/index.js';
+import type { ToolCall } from '../src/types/tools.js';
 
 // Pins GenericHttpAdapter (src/adapters/generic-http.ts): the /generate request it builds,
 // the response mapping, the non-ok rejection and the checkHealth status mapping.
@@ -263,6 +264,43 @@ describe('GenericHttpAdapter.sendRequest response mapping', () => {
       { id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{"q":"cat"}' } },
     ]);
     expect(res.finishReason).toBe('tool_calls');
+  });
+
+  test('tool_calls without a finish_reason map to finishReason tool_calls (#11)', async () => {
+    const toolCalls: ToolCall[] = [
+      { id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{"q":"cat"}' } },
+    ];
+    reply = () => Promise.resolve(jsonResponse({ content: '', tool_calls: toolCalls }));
+    const adapter = new GenericHttpAdapter();
+
+    const res = await adapter.sendRequest(makeNode(), minimalRequest);
+
+    expect(res.toolCalls).toEqual(toolCalls);
+    expect(res.finishReason).toBe('tool_calls');
+  });
+
+  test('tool_calls with finish_reason stop keep stop (#11)', async () => {
+    const toolCalls: ToolCall[] = [
+      { id: 'call-1', type: 'function', function: { name: 'lookup', arguments: '{"q":"cat"}' } },
+    ];
+    reply = () =>
+      Promise.resolve(jsonResponse({ content: '', finish_reason: 'stop', tool_calls: toolCalls }));
+    const adapter = new GenericHttpAdapter();
+
+    const res = await adapter.sendRequest(makeNode(), minimalRequest);
+
+    expect(res.toolCalls).toEqual(toolCalls);
+    expect(res.finishReason).toBe('stop');
+  });
+
+  test('an empty tool_calls array without a finish_reason maps to stop (#11)', async () => {
+    reply = () => Promise.resolve(jsonResponse({ content: 'none', tool_calls: [] }));
+    const adapter = new GenericHttpAdapter();
+
+    const res = await adapter.sendRequest(makeNode(), minimalRequest);
+
+    expect(res.toolCalls).toBeUndefined();
+    expect(res.finishReason).toBe('stop');
   });
 
   test('a non-ok status rejects naming the node and the status', async () => {

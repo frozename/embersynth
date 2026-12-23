@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { OpenAICompatibleAdapter } from '../src/adapters/openai-compatible.js';
 import { TOOL_CALLS_MARKER, FINISH_REASON_MARKER } from '../src/adapters/stream-markers.js';
 import type { AdapterRequest, NodeDefinition } from '../src/types/index.js';
+import type { ToolCall } from '../src/types/tools.js';
 
 /**
  * P0.2 adapter contract tests — cancellation, truncation honesty.
@@ -26,6 +27,8 @@ interface StubScript {
   sseHang?: boolean;
   /** GET /v1/health never answers (#19). */
   healthHang?: boolean;
+  /** Non-stream chat choice served instead of the default `stop` reply (#11). */
+  chatChoice?: Record<string, unknown>;
 }
 
 let script: StubScript = {};
@@ -90,7 +93,7 @@ beforeAll(() => {
           model: body?.model ?? 'stub-model',
           created: 1,
           choices: [
-            {
+            script.chatChoice ?? {
               index: 0,
               message: { role: 'assistant', content: 'hello from stub' },
               finish_reason: 'stop',
@@ -268,6 +271,70 @@ describe('openai-compat adapter — stream termination (A3)', () => {
     ).rejects.toThrow(/toolcall-trunc/);
     expect(got.length).toBe(1);
     expect(got[0]!.startsWith(TOOL_CALLS_MARKER)).toBe(true);
+  });
+});
+
+describe('openai-compat adapter: sendRequest finish_reason (#11)', () => {
+  const lookupCall: ToolCall = {
+    id: 'call_1',
+    type: 'function',
+    function: { name: 'lookup', arguments: '{"q":"cat"}' },
+  };
+
+  test('a null finish_reason with tool calls maps to tool_calls', async () => {
+    script = {
+      chatChoice: {
+        index: 0,
+        message: { role: 'assistant', content: null, tool_calls: [lookupCall] },
+        finish_reason: null,
+      },
+    };
+    const adapter = new OpenAICompatibleAdapter();
+    const res = await adapter.sendRequest(node('null-finish-tools'), chatReq);
+    expect(res.toolCalls).toEqual([lookupCall]);
+    expect(res.finishReason).toBe('tool_calls');
+  });
+
+  test('a null finish_reason without tool calls maps to stop', async () => {
+    script = {
+      chatChoice: {
+        index: 0,
+        message: { role: 'assistant', content: 'plain' },
+        finish_reason: null,
+      },
+    };
+    const adapter = new OpenAICompatibleAdapter();
+    const res = await adapter.sendRequest(node('null-finish-plain'), chatReq);
+    expect(res.content).toBe('plain');
+    expect(res.finishReason).toBe('stop');
+  });
+
+  test('an upstream stop with tool calls stays stop', async () => {
+    script = {
+      chatChoice: {
+        index: 0,
+        message: { role: 'assistant', content: null, tool_calls: [lookupCall] },
+        finish_reason: 'stop',
+      },
+    };
+    const adapter = new OpenAICompatibleAdapter();
+    const res = await adapter.sendRequest(node('stop-finish-tools'), chatReq);
+    expect(res.toolCalls).toEqual([lookupCall]);
+    expect(res.finishReason).toBe('stop');
+  });
+
+  test('an upstream length passes through', async () => {
+    script = {
+      chatChoice: {
+        index: 0,
+        message: { role: 'assistant', content: 'cut sho' },
+        finish_reason: 'length',
+      },
+    };
+    const adapter = new OpenAICompatibleAdapter();
+    const res = await adapter.sendRequest(node('length-finish'), chatReq);
+    expect(res.content).toBe('cut sho');
+    expect(res.finishReason).toBe('length');
   });
 });
 
