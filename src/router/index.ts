@@ -16,6 +16,7 @@ import { buildPlan } from './planner.js';
 import { executePlan, executePlanStreaming, StageExecutionError } from './executor.js';
 import { resolveProfileFromModel } from '../config/loader.js';
 import { getAdapter } from '../adapters/index.js';
+import { resolveFinishReason } from '../adapters/finish-reason.js';
 import { log } from '../logger/index.js';
 import { appendEvidence } from '../evidence/index.js';
 
@@ -474,22 +475,6 @@ export async function routeStreaming(
   }
 }
 
-/**
- * finish_reason for the terminal chunk of convertToSSEStream (#11): the upstream
- * value, except that with tool calls an upstream 'stop' or empty value stays
- * 'tool_calls' (adapters default a missing finish_reason to 'stop'), and an empty
- * value without tool calls becomes 'stop'.
- */
-function terminalFinishReason(finishReason: string | undefined, hasToolCalls: boolean): string {
-  if (!finishReason) {
-    return hasToolCalls ? 'tool_calls' : 'stop';
-  }
-  if (hasToolCalls && finishReason === 'stop') {
-    return 'tool_calls';
-  }
-  return finishReason;
-}
-
 /** 
  * Convert an OrchestrationResult into a single-chunk ReadableStream 
  * for SSE compatibility.
@@ -537,7 +522,7 @@ function convertToSSEStream(
         object: 'chat.completion.chunk',
         created,
         model,
-        choices: [{ index: 0, delta: {}, finish_reason: terminalFinishReason(result.response.finishReason, hasToolCalls) }],
+        choices: [{ index: 0, delta: {}, finish_reason: resolveFinishReason(result.response.finishReason, toolCalls) }],
       };
       controller.enqueue(encoder.encode(`data: ${JSON.stringify(doneChunk)}\n\n`));
       controller.enqueue(encoder.encode('data: [DONE]\n\n'));

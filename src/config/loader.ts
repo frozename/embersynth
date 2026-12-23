@@ -93,7 +93,41 @@ function normalizeNode(raw: Record<string, unknown>, index: number): NodeDefinit
   };
 }
 
-function normalizeProfile(raw: Record<string, unknown>): RoutingProfile {
+type ProfileBooleanKey = 'preferLowerPriority' | 'allowDegradedNodes' | 'synthesisRequired';
+type ProfileNumberKey = 'maxLatencyMs' | 'maxStages';
+
+/** A key that is absent, null or an empty string (an unset ${VAR}) stays unset so the routing default applies. */
+function isUnsetValue(value: unknown): boolean {
+  return value == null || (typeof value === 'string' && value.trim() === '');
+}
+
+function describeValue(value: unknown): string {
+  return typeof value === 'number' ? String(value) : JSON.stringify(value);
+}
+
+/**
+ * #45: unlike the policy block, an invalid profile value throws instead of
+ * falling back. A silently ignored allowDegradedNodes or maxLatencyMs changes
+ * which nodes a synthetic model reaches, so the load (or hot reload) fails.
+ */
+function profileBoolean(raw: Record<string, unknown>, key: ProfileBooleanKey, name: string): boolean | undefined {
+  const value = raw[key];
+  if (isUnsetValue(value)) return undefined;
+  if (value === true || value === 'true') return true;
+  if (value === false || value === 'false') return false;
+  throw new Error(`${name}: ${key} must be true or false, got ${describeValue(value)}`);
+}
+
+function profileNumber(raw: Record<string, unknown>, key: ProfileNumberKey, name: string): number | undefined {
+  const value = raw[key];
+  if (isUnsetValue(value)) return undefined;
+  const n = typeof value === 'number' || typeof value === 'string' ? Number(value) : Number.NaN;
+  if (Number.isNaN(n)) throw new Error(`${name}: ${key} must be a number, got ${describeValue(value)}`);
+  return n;
+}
+
+function normalizeProfile(raw: Record<string, unknown>, index: number): RoutingProfile {
+  const name = raw.id != null ? `Profile "${String(raw.id)}"` : `Profile at index ${index}`;
   return {
     id: raw.id as string,
     label: (raw.label as string) ?? raw.id as string,
@@ -101,11 +135,11 @@ function normalizeProfile(raw: Record<string, unknown>): RoutingProfile {
     preferredCapabilities: raw.preferredCapabilities as RoutingProfile['preferredCapabilities'],
     requiredTags: raw.requiredTags as string[] | undefined,
     excludedTags: raw.excludedTags as string[] | undefined,
-    maxLatencyMs: raw.maxLatencyMs as number | undefined,
-    preferLowerPriority: raw.preferLowerPriority as boolean | undefined,
-    allowDegradedNodes: raw.allowDegradedNodes as boolean | undefined,
-    maxStages: raw.maxStages as number | undefined,
-    synthesisRequired: raw.synthesisRequired as boolean | undefined,
+    maxLatencyMs: profileNumber(raw, 'maxLatencyMs', name),
+    preferLowerPriority: profileBoolean(raw, 'preferLowerPriority', name),
+    allowDegradedNodes: profileBoolean(raw, 'allowDegradedNodes', name),
+    maxStages: profileNumber(raw, 'maxStages', name),
+    synthesisRequired: profileBoolean(raw, 'synthesisRequired', name),
   };
 }
 
