@@ -17,7 +17,7 @@ import type { TraceEvent } from '../src/tracing/store.js';
 import { registerAdapter, resetAdapters } from '../src/adapters/index.js';
 import { DEFAULT_POLICY, DEFAULT_PROFILES, SYNTHETIC_MODEL_MAP } from '../src/config/defaults.js';
 import { NodeRegistry } from '../src/registry/registry.js';
-import { routeStreaming, type StreamingRouterResult } from '../src/router/index.js';
+import { route, routeStreaming, type StreamingRouterResult } from '../src/router/index.js';
 
 /** Non-streaming adapter: no sendStreamingRequest, so routeStreaming takes the executePlan fallback. */
 class NoStreamAdapter implements ProviderAdapter {
@@ -55,9 +55,9 @@ interface Settled {
 let tempDir = '';
 let previousEvidencePath: string | undefined;
 
-function makeNode(): NodeDefinition {
+function makeNode(providerType = 'nostream'): NodeDefinition {
   return {
-    id: 'nostream-1',
+    id: `${providerType}-1`,
     label: 'No-stream node',
     endpoint: 'http://127.0.0.1:9',
     transport: 'http',
@@ -68,7 +68,7 @@ function makeNode(): NodeDefinition {
     health: {},
     timeout: {},
     priority: 10,
-    providerType: 'nostream',
+    providerType,
   };
 }
 
@@ -218,8 +218,24 @@ describe('routeStreaming non-streaming fallback (#7)', () => {
     expect(text).not.toContain('"finish_reason":"stop"');
   });
 
-  test('a tool call with finish_reason stop still ends with tool_calls (#11)', async () => {
+  test('a tool call with an upstream finish_reason stop passes stop through (#11)', async () => {
     const text = await fallbackText({ content: '', finishReason: 'stop', toolCalls: [weatherCall] });
+
+    expect(text).toContain('"tool_calls":[{"index":0,"id":"call_1"');
+    expect(text).toContain('"finish_reason":"stop"');
+    expect(text).not.toContain('"finish_reason":"tool_calls"');
+  });
+
+  test('a tool call with an upstream finish_reason length passes length through (#11)', async () => {
+    const text = await fallbackText({ content: '', finishReason: 'length', toolCalls: [weatherCall] });
+
+    expect(text).toContain('"tool_calls":[{"index":0,"id":"call_1"');
+    expect(text).toContain('"finish_reason":"length"');
+    expect(text).not.toContain('"finish_reason":"tool_calls"');
+  });
+
+  test('a tool call with an empty finishReason ends with tool_calls (#11)', async () => {
+    const text = await fallbackText({ content: '', finishReason: '', toolCalls: [weatherCall] });
 
     expect(text).toContain('"tool_calls":[{"index":0,"id":"call_1"');
     expect(text).toContain('"finish_reason":"tool_calls"');
@@ -232,4 +248,82 @@ describe('routeStreaming non-streaming fallback (#7)', () => {
     expect(text).toContain('"finish_reason":"stop"');
     expect(text).not.toContain('tool_calls');
   });
+
+  test('an empty finishReason with an empty toolCalls array ends with stop (#11)', async () => {
+    const text = await fallbackText({ content: 'x', finishReason: '', toolCalls: [] });
+
+    expect(text).toContain('"finish_reason":"stop"');
+    expect(text).not.toContain('tool_calls');
+  });
+});
+
+/** finish_reason of the last data chunk before [DONE] in an SSE body. */
+function terminalFinishReason(text: string): unknown {
+  const chunks = text
+    .split('\n\n')
+    .filter((frame) => frame.startsWith('data: ') && frame !== 'data: [DONE]')
+    .map((frame) => JSON.parse(frame.slice('data: '.length)) as { choices: Array<{ finish_reason: unknown }> });
+  const last = chunks[chunks.length - 1];
+  if (last === undefined) throw new Error('no data chunk in the SSE body');
+  return last.choices[0]?.finish_reason;
+}
+
+/** route() (stream:false) and the routeStreaming fallback over the same node; both finish_reasons. */
+async function bothFinishReasons(node: NodeDefinition): Promise<{ buffered: string; streamed: unknown }> {
+  const registry = new NodeRegistry();
+  registry.load([node]);
+  const buffered = await route({ ...request, stream: false }, makeConfig(node), registry);
+  if (!buffered.ok) throw new Error(`route failed: ${buffered.error.message}`);
+  const streamed = await routeStreaming(request, makeConfig(node), registry);
+  if (!streamed.ok) throw new Error(`routeStreaming failed: ${streamed.error.message}`);
+  return {
+    buffered: buffered.result.response.finishReason,
+    streamed: terminalFinishReason(await readAll(streamed.result.stream)),
+  };
+}
+
+describe('routeStreaming fallback finish_reason matches stream:false (#11)', () => {
+  const realFetch = globalThis.fetch;
+  let generateBody: Record<string, unknown> = {};
+
+  beforeEach(() => {
+    tempDir = mkdtempSync(join(tmpdir(), 'embersynth-nostream-'));
+    previousEvidencePath = process.env.EMBERSYNTH_EVIDENCE_PATH;
+    process.env.EMBERSYNTH_EVIDENCE_PATH = join(tempDir, 'evidence.jsonl');
+    // generic-http has no sendStreamingRequest, so stream:true always takes the fallback.
+    // fetch answers in process; nothing reaches the node endpoint.
+    const fake = (): Promise<Response> => Promise.resolve(Response.json(generateBody));
+    globalThis.fetch = Object.assign(fake, { preconnect: realFetch.preconnect.bind(realFetch) });
+  });
+
+  afterEach(() => {
+    globalThis.fetch = realFetch;
+    resetAdapters();
+    if (previousEvidencePath === undefined) {
+      delete process.env.EMBERSYNTH_EVIDENCE_PATH;
+    } else {
+      process.env.EMBERSYNTH_EVIDENCE_PATH = previousEvidencePath;
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  const cases: Array<{ name: string; body: Record<string, unknown>; expected: string }> = [
+    { name: 'length', body: { content: 'cut sho', finish_reason: 'length' }, expected: 'length' },
+    { name: 'content_filter', body: { content: '', finish_reason: 'content_filter' }, expected: 'content_filter' },
+    { name: 'stop with tool calls', body: { content: '', finish_reason: 'stop', tool_calls: [weatherCall] }, expected: 'stop' },
+    { name: 'tool calls without a finish_reason', body: { content: '', tool_calls: [weatherCall] }, expected: 'tool_calls' },
+    { name: 'no finish_reason and no tool calls', body: { content: 'plain' }, expected: 'stop' },
+    { name: 'an empty tool_calls array without a finish_reason', body: { content: 'plain', tool_calls: [] }, expected: 'stop' },
+  ];
+
+  for (const { name, body, expected } of cases) {
+    test(`generic-http ${name}: both paths report ${expected}`, async () => {
+      generateBody = body;
+
+      const { buffered, streamed } = await bothFinishReasons(makeNode('generic-http'));
+
+      expect(buffered).toBe(expected);
+      expect(streamed).toBe(expected);
+    });
+  }
 });
