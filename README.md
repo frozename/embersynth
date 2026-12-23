@@ -322,6 +322,14 @@ syntheticModels:
   fusion-vision: vision
 ```
 
+The four built-in models above are added automatically for every profile the
+config defines, so a config that keeps the default profiles needs no
+`syntheticModels` block. A `profiles` list in the YAML replaces the default
+profiles, and then only the built-in models whose profile it defines are added
+(`private-only.yaml` gets `fusion-private` alone). Mappings written in
+`syntheticModels` are kept as written and override a built-in model of the same
+name; one that points at an undefined profile is a `check-config` error.
+
 ## Running locally
 
 ### Prerequisites
@@ -372,6 +380,18 @@ Or directly:
 bun run src/cli/index.ts status --config ./embersynth.yaml
 bun run src/cli/index.ts test-node reasoning-primary
 ```
+
+Exit status, for scripts and CI:
+
+- `check-config` exits 1 when the config has errors: a node or profile id
+  defined twice, a node without an endpoint, or a synthetic model mapped to an
+  undefined profile. Warnings alone exit 0. The server still starts with a
+  duplicated node id; it keeps the first definition and logs a warning.
+- `test-node` runs every probe that applies to the node (health check, then
+  inference for `reasoning`/`vision` and embeddings for `embedding`), ends with
+  `All probes passed.` or `Probes failed: <probes>`, and exits 1 when any probe
+  fails. The health probe passes only when the node reports `healthy`.
+- Every command exits 1 on a usage error or a config that fails to load.
 
 ## How profiles work
 

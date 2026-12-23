@@ -2,7 +2,7 @@ import { describe, test, expect, afterEach } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, resolveConfigPath } from '../src/config/loader.js';
+import { loadConfig, loadConfigWithReport, resolveConfigPath } from '../src/config/loader.js';
 import { NodeRegistry } from '../src/registry/registry.js';
 import { buildPlan } from '../src/router/planner.js';
 import type { EmberSynthConfig, RequestClassification } from '../src/types/index.js';
@@ -167,6 +167,20 @@ describe('config loader: duplicate node ids (#22)', () => {
     expect(config.nodes[0].label).toBe('First');
     expect(config.nodes[0].endpoint).toBe('http://first:1');
   });
+
+  test('loadConfigWithReport names every dropped definition and returns the config loadConfig returns', () => {
+    const configPath = writeConfig('nodes:\n  - id: dup\n  - id: other\n  - id: dup\n  - id: twin\n  - id: dup\n  - id: twin\n');
+    const report = withEnv({ EMBERSYNTH_HOST: undefined, EMBERSYNTH_PORT: undefined }, () => loadConfigWithReport(configPath));
+    expect(report.duplicateNodeIds).toEqual(['dup', 'dup', 'twin']);
+    expect(report.config.nodes.map((n) => n.id)).toEqual(['dup', 'other', 'twin']);
+    expect(report.config).toEqual(loadWith(configPath));
+  });
+
+  test('loadConfigWithReport reports no duplicates for unique ids', () => {
+    const configPath = writeConfig('nodes:\n  - id: a\n  - id: b\n');
+    const report = withEnv({ EMBERSYNTH_HOST: undefined, EMBERSYNTH_PORT: undefined }, () => loadConfigWithReport(configPath));
+    expect(report.duplicateNodeIds).toEqual([]);
+  });
 });
 
 describe('config loader: merges with the defaults (#22)', () => {
@@ -178,6 +192,28 @@ describe('config loader: merges with the defaults (#22)', () => {
       'fusion-private': 'private',
       'fusion-vision': 'vision',
       'my-model': 'fast',
+    });
+  });
+
+  test('YAML profiles keep only the built-in synthetic models whose profile they define', () => {
+    const config = loadWith(writeConfig('profiles:\n  - id: private\n  - id: custom\nsyntheticModels:\n  my-model: custom\n'));
+    expect(config.syntheticModels).toEqual({ 'fusion-private': 'private', 'my-model': 'custom' });
+  });
+
+  test('a YAML mapping to a missing profile is kept so check-config can report it', () => {
+    const config = loadWith(writeConfig('profiles:\n  - id: private\nsyntheticModels:\n  fusion-auto: ghost\n  extra: nowhere\n'));
+    expect(config.syntheticModels).toEqual({ 'fusion-auto': 'ghost', 'fusion-private': 'private', extra: 'nowhere' });
+  });
+
+  test('YAML profiles that define every built-in id keep the whole built-in map', () => {
+    const config = loadWith(
+      writeConfig('profiles:\n  - id: vision\n  - id: private\n  - id: fast\n  - id: auto\n'),
+    );
+    expect(config.syntheticModels).toEqual({
+      'fusion-auto': 'auto',
+      'fusion-fast': 'fast',
+      'fusion-private': 'private',
+      'fusion-vision': 'vision',
     });
   });
 

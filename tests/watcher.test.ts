@@ -3,6 +3,7 @@ import { writeFileSync, unlinkSync, mkdtempSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { ConfigWatcher } from '../src/config/watcher.js';
+import type { EmberSynthConfig } from '../src/types/index.js';
 
 const VALID_CONFIG = `
 server:
@@ -73,31 +74,60 @@ afterAll(() => {
   }
 });
 
+const TIMED_OUT = Symbol('timed out');
+
+/**
+ * Write `content` to `path` until `changed` settles, and return its value.
+ * fs.watch arms asynchronously on some platforms, so a write made right after
+ * watch() returns can go unreported; a later write is then reported. Each
+ * write waits up to `retryMs` for the callback, and the whole wait is bounded
+ * by `timeoutMs`, so the test fails with a clear error instead of hanging.
+ */
+async function writeUntilChanged<T>(
+  path: string,
+  content: string,
+  changed: Promise<T>,
+  { retryMs = 250, timeoutMs = 5_000 }: { retryMs?: number; timeoutMs?: number } = {},
+): Promise<T> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    writeFileSync(path, content);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const wait = new Promise<typeof TIMED_OUT>((resolve) => {
+      timer = setTimeout(() => resolve(TIMED_OUT), Math.min(retryMs, Math.max(0, deadline - Date.now())));
+    });
+    const result = await Promise.race([changed, wait]);
+    clearTimeout(timer);
+    if (result !== TIMED_OUT) return result;
+  }
+  throw new Error(`ConfigWatcher did not report a change to ${path} within ${timeoutMs} ms`);
+}
+
 describe('ConfigWatcher', () => {
   test('calls onChange when file changes', async () => {
     const configPath = makeTempConfig(VALID_CONFIG);
     let callCount = 0;
-    let receivedConfig: unknown = null;
+    let reportChange: (config: EmberSynthConfig) => void = () => {};
+    const changed = new Promise<EmberSynthConfig>((resolve) => {
+      reportChange = resolve;
+    });
 
     const watcher = new ConfigWatcher(configPath, (config) => {
       callCount++;
-      receivedConfig = config;
+      reportChange(config);
     }, 50); // short debounce for faster test
 
     watcher.start();
+    try {
+      const receivedConfig = await writeUntilChanged(configPath, UPDATED_CONFIG, changed);
 
-    // Modify the file
-    writeFileSync(configPath, UPDATED_CONFIG);
-
-    // Wait for debounce + processing
-    await new Promise((resolve) => setTimeout(resolve, 300));
-
-    watcher.stop();
-
-    expect(callCount).toBeGreaterThanOrEqual(1);
-    expect(receivedConfig).not.toBeNull();
-    expect((receivedConfig as { nodes: unknown[] }).nodes.length).toBe(2);
-  });
+      expect(callCount).toBeGreaterThanOrEqual(1);
+      expect(receivedConfig.nodes.length).toBe(2);
+      expect(receivedConfig.nodes.map((n) => n.id)).toEqual(['test-node', 'second-node']);
+    } finally {
+      watcher.stop();
+    }
+  }, 10_000);
 
   test('debounces rapid changes', async () => {
     const configPath = makeTempConfig(VALID_CONFIG);

@@ -1,4 +1,5 @@
-import { loadConfig } from '../config/loader.js';
+import { loadConfigWithReport } from '../config/loader.js';
+import type { ConfigLoadReport } from '../config/loader.js';
 import { NodeRegistry } from '../registry/registry.js';
 import { getAdapter } from '../adapters/index.js';
 import type { EmberSynthConfig, NodeDefinition, HealthStatus } from '../types/index.js';
@@ -21,6 +22,10 @@ Commands:
 
 Options:
   --config <path>     Path to config file (default: auto-detect)
+
+Exit status:
+  check-config        1 when the config has errors
+  test-node <id>      1 when any probe (health, inference, embedding) fails
 `.trim();
 
 async function main() {
@@ -55,9 +60,12 @@ async function main() {
 }
 
 function loadAndReport(configPath?: string): EmberSynthConfig {
+  return loadWithReportOrExit(configPath).config;
+}
+
+function loadWithReportOrExit(configPath?: string): ConfigLoadReport {
   try {
-    const config = loadConfig(configPath);
-    return config;
+    return loadConfigWithReport(configPath);
   } catch (err) {
     console.error(`Failed to load config: ${err instanceof Error ? err.message : String(err)}`);
     process.exit(1);
@@ -105,18 +113,17 @@ async function cmdStatus(configPath?: string) {
 }
 
 async function cmdCheckConfig(configPath?: string) {
-  const config = loadAndReport(configPath);
+  const { config, duplicateNodeIds } = loadWithReportOrExit(configPath);
   const errors: string[] = [];
   const warnings: string[] = [];
 
-  // Check nodes
-  const nodeIds = new Set<string>();
-  for (const node of config.nodes) {
-    if (nodeIds.has(node.id)) {
-      errors.push(`Duplicate node ID: ${node.id}`);
-    }
-    nodeIds.add(node.id);
+  // config.nodes is already deduplicated, so duplicates come from the load report.
+  for (const id of duplicateNodeIds) {
+    errors.push(`Duplicate node ID: ${id}`);
+  }
 
+  // Check nodes
+  for (const node of config.nodes) {
     if (!node.endpoint) {
       errors.push(`Node "${node.id}" has no endpoint`);
     }
@@ -214,6 +221,9 @@ async function cmdTestNode(nodeId: string, configPath?: string) {
     process.exit(1);
   }
 
+  // Every probe runs even after one fails, so a single run shows all of them.
+  const failedProbes: string[] = [];
+
   // Health check
   console.log('Health check...');
   try {
@@ -221,8 +231,12 @@ async function cmdTestNode(nodeId: string, configPath?: string) {
     console.log(`  State: ${health.state}`);
     console.log(`  Latency: ${health.latencyMs ?? 'n/a'}ms`);
     if (health.error) console.log(`  Error: ${health.error}`);
+    // Only healthy passes: the default profiles skip degraded nodes, and a probe that
+    // ends in any other state has not shown that the node answers.
+    if (health.state !== 'healthy') failedProbes.push('health');
   } catch (err) {
     console.log(`  Failed: ${err instanceof Error ? err.message : String(err)}`);
+    failedProbes.push('health');
   }
 
   // Simple inference test
@@ -242,6 +256,7 @@ async function cmdTestNode(nodeId: string, configPath?: string) {
       console.log(`  Finish reason: ${response.finishReason}`);
     } catch (err) {
       console.log(`  Failed: ${err instanceof Error ? err.message : String(err)}`);
+      failedProbes.push('inference');
     }
   }
 
@@ -259,8 +274,16 @@ async function cmdTestNode(nodeId: string, configPath?: string) {
       console.log(`  Latency: ${elapsed}ms`);
     } catch (err) {
       console.log(`  Failed: ${err instanceof Error ? err.message : String(err)}`);
+      failedProbes.push('embedding');
     }
   }
+
+  console.log();
+  if (failedProbes.length > 0) {
+    console.log(`Probes failed: ${failedProbes.join(', ')}`);
+    process.exit(1);
+  }
+  console.log('All probes passed.');
 }
 
 function cmdListNodes(configPath?: string) {

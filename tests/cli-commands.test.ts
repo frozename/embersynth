@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 
 // Pins the embersynth CLI (src/cli/index.ts) by running it as a subprocess, the way
@@ -34,6 +34,9 @@ beforeAll(() => {
       recorded.push({ method: req.method, path: url.pathname, body });
 
       if (url.pathname.startsWith('/sick/')) return new Response('down', { status: 503 });
+      if (url.pathname.startsWith('/no-infer/')) {
+        return url.pathname.endsWith('/health') ? Response.json({ status: 'ok' }) : new Response('boom', { status: 500 });
+      }
       if (url.pathname === '/v1/health') return Response.json({ status: 'ok' });
       if (url.pathname === '/v1/chat/completions') {
         return Response.json({
@@ -128,6 +131,18 @@ describe('cli dispatch', () => {
       expect(run.stderr).toBe('');
     });
   }
+
+  test('the usage documents the exit status of check-config and test-node', async () => {
+    const run = await runCli('help');
+
+    expect(run.stdout).toContain(
+      [
+        'Exit status:',
+        '  check-config        1 when the config has errors',
+        '  test-node <id>      1 when any probe (health, inference, embedding) fails',
+      ].join('\n'),
+    );
+  });
 
   test('an unknown command names it on stderr, prints the usage and exits 1', async () => {
     const run = await runCli('frobnicate');
@@ -238,6 +253,23 @@ describe('cli check-config', () => {
     );
   });
 
+  test('a node id defined twice is an error and exits 1, and the loader still warns', async () => {
+    const path = writeConfig({
+      nodes: [node('dup'), node('other'), node('dup', { label: 'Second' }), node('dup', { label: 'Third' })],
+    });
+
+    const run = await runCli('check-config', '--config', path);
+
+    expect(run.code).toBe(1);
+    expect(run.stdout).toContain('Nodes: 2\n');
+    expect(run.stdout).toContain(
+      ['Errors (2):', '  [x] Duplicate node ID: dup', '  [x] Duplicate node ID: dup', '', 'Config has errors.'].join(
+        '\n',
+      ),
+    );
+    expect(run.stderr).toContain('Duplicate node ID: \\"dup\\" — later definition will be dropped');
+  });
+
   test('with no enabled capabilities the summary reads (none)', async () => {
     const path = writeConfig({ nodes: [node('off', { enabled: false })] });
 
@@ -246,6 +278,35 @@ describe('cli check-config', () => {
     expect(run.stdout).toContain('Capabilities: (none)\n');
     expect(run.stdout).toContain('Config is valid (with warnings).');
     expect(run.code).toBe(0);
+  });
+});
+
+describe('cli check-config on the shipped example configs', () => {
+  const configDir = resolve(import.meta.dir, '..', 'config');
+  const examples = [
+    join(configDir, 'embersynth.example.yaml'),
+    ...readdirSync(join(configDir, 'examples'))
+      .filter((name) => name.endsWith('.yaml'))
+      .sort()
+      .map((name) => join(configDir, 'examples', name)),
+  ];
+
+  for (const example of examples) {
+    test(`${relative(configDir, example)} passes with exit 0`, async () => {
+      const run = await runCli('check-config', '--config', example);
+
+      expect(run.stdout).not.toContain('Errors (');
+      expect(run.code).toBe(0);
+    });
+  }
+
+  test('an example that replaces the profiles lists only the synthetic models it can route', async () => {
+    const run = await runCli('list-profiles', '--config', join(configDir, 'examples', 'private-only.yaml'));
+
+    expect(run.code).toBe(0);
+    expect(run.stdout.endsWith('Synthetic Model Mapping\n───────────────────────────────────────\n  fusion-private → private\n')).toBe(
+      true,
+    );
   });
 });
 
@@ -406,6 +467,7 @@ describe('cli test-node', () => {
     expect(run.stdout).toContain('Inference test...\n  Response: "ok"\n');
     expect(run.stdout).toContain('  Finish reason: stop\n');
     expect(run.stdout).toContain('Embedding test...\n  Dimensions: 3\n');
+    expect(run.stdout.endsWith('\nAll probes passed.\n')).toBe(true);
     expect(recorded.map((r) => `${r.method} ${r.path}`)).toEqual([
       'GET /v1/health',
       'POST /v1/chat/completions',
@@ -429,7 +491,37 @@ describe('cli test-node', () => {
     expect(run.code).toBe(0);
     expect(run.stdout).not.toContain('Inference test...');
     expect(run.stdout).not.toContain('Embedding test...');
+    expect(run.stdout.endsWith('\nAll probes passed.\n')).toBe(true);
     expect(recorded.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /v1/health']);
+  });
+
+  test('a failed health check exits 1 and names the probe', async () => {
+    const path = writeConfig({ nodes: [node('down', { endpoint: `${fixtureUrl}/sick`, capabilities: ['memory'] })] });
+
+    const run = await runCli('test-node', 'down', '--config', path);
+
+    expect(run.code).toBe(1);
+    expect(run.stdout).toContain('Health check...\n  State: unhealthy\n');
+    expect(run.stdout.endsWith('\nProbes failed: health\n')).toBe(true);
+    expect(recorded.map((r) => `${r.method} ${r.path}`)).toEqual(['GET /sick/v1/health']);
+  });
+
+  test('failed inference and embedding probes exit 1 after every probe has run', async () => {
+    const path = writeConfig({
+      nodes: [node('half', { endpoint: `${fixtureUrl}/no-infer`, capabilities: ['reasoning', 'embedding'] })],
+    });
+
+    const run = await runCli('test-node', 'half', '--config', path);
+
+    expect(run.code).toBe(1);
+    expect(run.stdout).toContain('Health check...\n  State: healthy\n');
+    expect(run.stdout).toContain('Inference test...\n  Failed: ');
+    expect(run.stdout).toContain('Embedding test...\n  Failed: ');
+    expect(run.stdout.endsWith('\nProbes failed: inference, embedding\n')).toBe(true);
+    const paths = recorded.map((r) => `${r.method} ${r.path}`);
+    expect(paths[0]).toBe('GET /no-infer/v1/health');
+    expect(paths).toContain('POST /no-infer/v1/chat/completions');
+    expect(paths).toContain('POST /no-infer/v1/embeddings');
   });
 });
 
