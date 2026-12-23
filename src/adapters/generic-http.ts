@@ -5,6 +5,7 @@ import type {
   AdapterResponse,
   HealthStatus,
 } from '../types/index.js';
+import { resolveFinishReason } from './finish-reason.js';
 
 /**
  * Build auth + content-type headers for a given node definition.
@@ -87,10 +88,11 @@ export class GenericHttpAdapter implements ProviderAdapter {
         tool_calls?: Array<{ id: string; type: 'function'; function: { name: string; arguments: string } }>;
       };
 
+      const toolCalls = data.tool_calls?.length ? data.tool_calls : undefined;
       return {
         content: data.content ?? '',
-        finishReason: data.finish_reason ?? 'stop',
-        toolCalls: data.tool_calls?.length ? data.tool_calls : undefined,
+        finishReason: resolveFinishReason(data.finish_reason, toolCalls),
+        toolCalls,
       };
     } finally {
       clearTimeout(timeoutId);

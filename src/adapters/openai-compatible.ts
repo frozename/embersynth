@@ -14,6 +14,7 @@ import type {
   ChatMessage,
 } from '../types/index.js';
 import { TOOL_CALLS_MARKER, FINISH_REASON_MARKER } from './stream-markers.js';
+import { resolveFinishReason } from './finish-reason.js';
 
 /**
  * Default onUsageObservation handler — append the per-attempt token
@@ -220,7 +221,7 @@ export class OpenAICompatibleAdapter implements ProviderAdapter {
       const contentStr = typeof content === 'string' ? content : '';
       return {
         content: contentStr,
-        finishReason: choice?.finish_reason ?? 'stop',
+        finishReason: resolveFinishReason(choice?.finish_reason, choice?.message?.tool_calls),
         toolCalls: choice?.message?.tool_calls,
         usage: novaRes.usage
           ? {
