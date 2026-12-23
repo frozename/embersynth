@@ -10,6 +10,8 @@ import type { NodeRegistry } from '../registry/registry.js';
 import type { TraceContext } from '../tracing/context.js';
 import { route, routeStreaming } from '../router/index.js';
 import { isValidMessages } from './completions.js';
+import { toSseBody } from './sse-body.js';
+import { log } from '../logger/index.js';
 
 function generateId(): string {
   return `resp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
@@ -270,7 +272,18 @@ export async function handleResponses(
       },
     });
 
-    return new Response(transformedStream, {
+    const planId = result.result.plan.id;
+    // #3: a truncated upstream ends the body cleanly without response.completed,
+    // so the events produced before it still reach the client.
+    const sseBody = toSseBody(transformedStream, (err) => {
+      log.warn('responses stream ended before upstream completion', {
+        planId,
+        responseId,
+        error: err instanceof Error ? err.message : String(err),
+      });
+    });
+
+    return new Response(sseBody, {
       headers: {
         'Content-Type': 'text/event-stream',
         'Cache-Control': 'no-cache',
