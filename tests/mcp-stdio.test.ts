@@ -44,6 +44,7 @@ class ChildStdioTransport implements Transport {
   onerror?: (error: Error) => void;
   onmessage?: (message: JSONRPCMessage) => void;
   private readonly readBuffer = new ReadBuffer();
+  private closed = false;
 
   constructor(private readonly child: McpChild) {}
 
@@ -61,7 +62,17 @@ class ChildStdioTransport implements Transport {
       }
     } catch (err) {
       this.onerror?.(err as Error);
+    } finally {
+      // The server's stdout ended, so it is gone: fail pending requests
+      // now instead of letting them run into the test timeout.
+      this.markClosed();
     }
+  }
+
+  private markClosed(): void {
+    if (this.closed) return;
+    this.closed = true;
+    this.onclose?.();
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
@@ -70,8 +81,8 @@ class ChildStdioTransport implements Transport {
   }
 
   async close(): Promise<void> {
-    await this.child.stdin.end();
-    this.onclose?.();
+    if (!this.closed) await this.child.stdin.end();
+    this.markClosed();
   }
 }
 
