@@ -238,6 +238,23 @@ describe('cli check-config', () => {
     );
   });
 
+  test('a node id defined twice is an error and exits 1, and the loader still warns', async () => {
+    const path = writeConfig({
+      nodes: [node('dup'), node('other'), node('dup', { label: 'Second' }), node('dup', { label: 'Third' })],
+    });
+
+    const run = await runCli('check-config', '--config', path);
+
+    expect(run.code).toBe(1);
+    expect(run.stdout).toContain('Nodes: 2\n');
+    expect(run.stdout).toContain(
+      ['Errors (2):', '  [x] Duplicate node ID: dup', '  [x] Duplicate node ID: dup', '', 'Config has errors.'].join(
+        '\n',
+      ),
+    );
+    expect(run.stderr).toContain('Duplicate node ID: \\"dup\\" — later definition will be dropped');
+  });
+
   test('with no enabled capabilities the summary reads (none)', async () => {
     const path = writeConfig({ nodes: [node('off', { enabled: false })] });
 

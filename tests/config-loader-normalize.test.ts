@@ -2,7 +2,7 @@ import { describe, test, expect, afterEach } from 'bun:test';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { loadConfig, resolveConfigPath } from '../src/config/loader.js';
+import { loadConfig, loadConfigWithReport, resolveConfigPath } from '../src/config/loader.js';
 import { NodeRegistry } from '../src/registry/registry.js';
 import { buildPlan } from '../src/router/planner.js';
 import type { EmberSynthConfig, RequestClassification } from '../src/types/index.js';
@@ -166,6 +166,20 @@ describe('config loader: duplicate node ids (#22)', () => {
     expect(config.nodes.map((n) => n.id)).toEqual(['dup', 'other']);
     expect(config.nodes[0].label).toBe('First');
     expect(config.nodes[0].endpoint).toBe('http://first:1');
+  });
+
+  test('loadConfigWithReport names every dropped definition and returns the config loadConfig returns', () => {
+    const configPath = writeConfig('nodes:\n  - id: dup\n  - id: other\n  - id: dup\n  - id: twin\n  - id: dup\n  - id: twin\n');
+    const report = withEnv({ EMBERSYNTH_HOST: undefined, EMBERSYNTH_PORT: undefined }, () => loadConfigWithReport(configPath));
+    expect(report.duplicateNodeIds).toEqual(['dup', 'dup', 'twin']);
+    expect(report.config.nodes.map((n) => n.id)).toEqual(['dup', 'other', 'twin']);
+    expect(report.config).toEqual(loadWith(configPath));
+  });
+
+  test('loadConfigWithReport reports no duplicates for unique ids', () => {
+    const configPath = writeConfig('nodes:\n  - id: a\n  - id: b\n');
+    const report = withEnv({ EMBERSYNTH_HOST: undefined, EMBERSYNTH_PORT: undefined }, () => loadConfigWithReport(configPath));
+    expect(report.duplicateNodeIds).toEqual([]);
   });
 });
 
