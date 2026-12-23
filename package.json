@@ -23,7 +23,7 @@
     "typescript": "^5.7.0"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.29.0",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@nova/contracts": "npm:@novaproto/contracts@0.2.0",
     "@nova/mcp-shared": "npm:@novaproto/mcp-shared@0.2.0",
     "yaml": "^2.7.0",
