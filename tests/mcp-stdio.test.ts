@@ -1,6 +1,9 @@
 import { afterEach, beforeEach, describe, expect, test } from 'bun:test';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js';
+import { ReadBuffer, serializeMessage } from '@modelcontextprotocol/sdk/shared/stdio.js';
+import type { Transport } from '@modelcontextprotocol/sdk/shared/transport.js';
+import type { JSONRPCMessage } from '@modelcontextprotocol/sdk/types.js';
+import type { Subprocess } from 'bun';
 import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -8,13 +11,17 @@ import { stringify as stringifyYaml } from 'yaml';
 
 /**
  * End-to-end check of the `bin/embersynth-mcp.ts` entrypoint: spawn it
- * as a subprocess, speak MCP over its stdin/stdout with the SDK's own
- * stdio client, then close the client and confirm the process exits.
- * The in-memory smoke test covers the tool handlers; this one covers
- * the stdio transport wiring that real MCP clients use.
+ * as a subprocess, speak MCP over its stdin/stdout, then close stdin and
+ * check how the process exits. The in-memory smoke test covers the tool
+ * handlers; this one covers the stdio transport wiring that real MCP
+ * clients use. The test spawns the bin itself instead of using the SDK's
+ * StdioClientTransport, because that transport sends SIGTERM and then
+ * SIGKILL on close, which would hide a server that never exits on EOF.
  */
 
 const BIN = resolve(import.meta.dir, '..', 'bin', 'embersynth-mcp.ts');
+
+const EXIT_WAIT_MS = 5_000;
 
 const EXPECTED_TOOLS = [
   'embersynth.config.show',
@@ -29,14 +36,81 @@ const EXPECTED_TOOLS = [
   'embersynth.synthetic.list',
 ];
 
+type McpChild = Subprocess<'pipe', 'pipe', 'pipe'>;
+
+/** Client-side MCP transport over a spawned child's stdin and stdout. */
+class ChildStdioTransport implements Transport {
+  onclose?: () => void;
+  onerror?: (error: Error) => void;
+  onmessage?: (message: JSONRPCMessage) => void;
+  private readonly readBuffer = new ReadBuffer();
+
+  constructor(private readonly child: McpChild) {}
+
+  async start(): Promise<void> {
+    void this.readLoop();
+  }
+
+  private async readLoop(): Promise<void> {
+    try {
+      for await (const chunk of this.child.stdout) {
+        this.readBuffer.append(Buffer.from(chunk));
+        for (let msg = this.readBuffer.readMessage(); msg !== null; msg = this.readBuffer.readMessage()) {
+          this.onmessage?.(msg);
+        }
+      }
+    } catch (err) {
+      this.onerror?.(err as Error);
+    }
+  }
+
+  async send(message: JSONRPCMessage): Promise<void> {
+    this.child.stdin.write(serializeMessage(message));
+    await this.child.stdin.flush();
+  }
+
+  async close(): Promise<void> {
+    await this.child.stdin.end();
+    this.onclose?.();
+  }
+}
+
 let runtimeDir = '';
 let auditDir = '';
 let configPath = '';
+let children: McpChild[] = [];
+
+function spawnMcp(): McpChild {
+  const child = Bun.spawn([process.execPath, BIN], {
+    cwd: runtimeDir,
+    env: {
+      PATH: process.env.PATH ?? '',
+      HOME: runtimeDir,
+      LLAMACTL_MCP_AUDIT_DIR: auditDir,
+      EMBERSYNTH_CONFIG: configPath,
+      EMBERSYNTH_EVIDENCE_PATH: join(runtimeDir, 'evidence.jsonl'),
+    },
+    stdin: 'pipe',
+    stdout: 'pipe',
+    stderr: 'pipe',
+  });
+  children.push(child);
+  return child;
+}
+
+async function waitForExit(child: McpChild): Promise<'exited' | 'still running'> {
+  return Promise.race([
+    child.exited.then(() => 'exited' as const),
+    Bun.sleep(EXIT_WAIT_MS).then(() => 'still running' as const),
+  ]);
+}
 
 beforeEach(() => {
   runtimeDir = mkdtempSync(join(tmpdir(), 'embersynth-mcp-stdio-'));
   auditDir = mkdtempSync(join(tmpdir(), 'embersynth-mcp-stdio-audit-'));
-  configPath = join(runtimeDir, 'embersynth.yaml');
+  // Not a name on the default search path, so only EMBERSYNTH_CONFIG can
+  // lead the server to it.
+  configPath = join(runtimeDir, 'stdio-fixture.yaml');
   writeFileSync(
     configPath,
     stringifyYaml({
@@ -61,55 +135,43 @@ beforeEach(() => {
   );
 });
 
-afterEach(() => {
+afterEach(async () => {
+  for (const child of children) {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
+    await child.exited;
+  }
+  children = [];
   rmSync(runtimeDir, { recursive: true, force: true });
   rmSync(auditDir, { recursive: true, force: true });
 });
 
 describe('bin/embersynth-mcp.ts over stdio', () => {
-  test('starts, lists its tools, answers a call, and exits when the client closes', async () => {
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [BIN],
-      cwd: runtimeDir,
-      env: {
-        LLAMACTL_MCP_AUDIT_DIR: auditDir,
-        EMBERSYNTH_CONFIG: configPath,
-        EMBERSYNTH_EVIDENCE_PATH: join(runtimeDir, 'evidence.jsonl'),
-      },
-      stderr: 'pipe',
-    });
-    let stderr = '';
-    transport.stderr?.on('data', (chunk: Buffer) => {
-      stderr += chunk.toString('utf8');
-    });
-
+  test('starts, lists its tools, answers a call, and exits 0 on its own when stdin closes', async () => {
+    const child = spawnMcp();
     const client = new Client({ name: 'stdio-test-client', version: '0.0.0' });
-    const exited = new Promise<void>((resolveExit) => {
-      client.onclose = () => resolveExit();
-    });
+    try {
+      await client.connect(new ChildStdioTransport(child));
 
-    await client.connect(transport);
-    expect(transport.pid).toBeGreaterThan(0);
+      const list = await client.listTools();
+      expect(list.tools.map((t) => t.name).sort()).toEqual(EXPECTED_TOOLS);
 
-    const list = await client.listTools();
-    expect(list.tools.map((t) => t.name).sort()).toEqual(EXPECTED_TOOLS);
+      const result = (await client.callTool({
+        name: 'embersynth.synthetic.list',
+        arguments: {},
+      })) as { content?: Array<{ type: string; text: string }> };
+      const parsed = JSON.parse(result.content?.[0]?.text ?? '{}') as {
+        syntheticModels?: Record<string, string>;
+      };
+      // Built-in defaults are merged in, so look for the fixture's own entry.
+      expect(parsed.syntheticModels?.['fusion-stdio-probe']).toBe('auto');
+      expect(readdirSync(auditDir).some((f) => f.startsWith('embersynth-'))).toBe(true);
+    } finally {
+      await client.close();
+    }
 
-    const result = (await client.callTool({
-      name: 'embersynth.synthetic.list',
-      arguments: {},
-    })) as { content?: Array<{ type: string; text: string }> };
-    const parsed = JSON.parse(result.content?.[0]?.text ?? '{}') as {
-      syntheticModels?: Record<string, string>;
-    };
-    // Built-in defaults are merged in, so look for the fixture's own entry:
-    // it proves the subprocess loaded the config named by EMBERSYNTH_CONFIG.
-    expect(parsed.syntheticModels?.['fusion-stdio-probe']).toBe('auto');
-    expect(readdirSync(auditDir).some((f) => f.startsWith('embersynth-'))).toBe(true);
-
-    await client.close();
-    await exited;
-    expect(transport.pid).toBeNull();
-    expect(stderr).toContain('embersynth-mcp: ready (stdio)');
+    expect(await waitForExit(child)).toBe('exited');
+    expect(child.signalCode).toBeNull();
+    expect(child.exitCode).toBe(0);
+    expect(await new Response(child.stderr).text()).toContain('embersynth-mcp: ready (stdio)');
   }, 15_000);
 });
