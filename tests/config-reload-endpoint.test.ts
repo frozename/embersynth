@@ -106,6 +106,35 @@ describe('reloadConfigFromDisk', () => {
     expect(registry.getAll().map((n) => n.id).sort()).toEqual(['node-a', 'node-b']);
     monitorRef.current.stop();
   });
+
+  test('an invalid profile value returns ok=false and keeps the current profiles (#45)', () => {
+    const config = loadConfig(configPath);
+    const registry = new NodeRegistry();
+    registry.load(config.nodes);
+    const monitor = new HealthMonitor(config, registry);
+    const monitorRef = { current: monitor };
+
+    process.env.ES_PIN_RELOAD_DEGRADED = 'maybe';
+    writeFileSync(
+      configPath,
+      stringifyYaml({
+        nodes: [{ id: 'node-a', capabilities: ['reasoning'] }],
+        profiles: [{ id: 'auto', allowDegradedNodes: '${ES_PIN_RELOAD_DEGRADED:-false}' }],
+      }),
+    );
+
+    const result = reloadConfigFromDisk({
+      configPath,
+      config,
+      registry,
+      monitorRef,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.error).toBe('Profile "auto": allowDegradedNodes must be true or false, got "maybe"');
+    expect(config.profiles).toEqual([]);
+    expect(registry.getAll().map((n) => n.id).sort()).toEqual(['node-a', 'node-b']);
+    monitorRef.current.stop();
+  });
 });
 
 describe('POST /config/reload endpoint', () => {
