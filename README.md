@@ -452,12 +452,20 @@ synthetic-model mappings — as MCP tools. Wire into Claude Desktop or
 any MCP client:
 
 ```bash
-bun src/mcp/bin/embersynth-mcp.ts
+bun bin/embersynth-mcp.ts
 ```
 
 See `src/mcp/server.ts` for the tool surface. Audit + content
 envelopes reuse `@nova/mcp-shared` so the records interoperate with
 llamactl and sirius audit trails.
+
+Diagnostics go to stderr. The server exits with status 0 when the
+client closes stdin. The MCP SDK caps its stdio read buffer at 10 MiB:
+when the unparsed input it holds at once goes over that (a single
+JSON-RPC message over 10 MiB always does), it closes the transport. The
+server then
+writes `embersynth-mcp: transport closed, exiting` to stderr and exits
+with status 1.
 
 ## Family
 

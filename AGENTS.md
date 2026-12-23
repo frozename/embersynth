@@ -67,7 +67,7 @@ bun run cli:nodes
 bun run cli:profiles
 
 # MCP server
-bun src/mcp/bin/embersynth-mcp.ts
+bun bin/embersynth-mcp.ts
 ```
 
 ## Core concepts (keep in mind while editing)
