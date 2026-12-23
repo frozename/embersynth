@@ -218,6 +218,17 @@ function optionalServerFields(
   return fields;
 }
 
+/**
+ * The built-in fusion-* models whose target profile the config defines. A
+ * YAML profile list replaces the defaults, and a built-in model pointing at a
+ * profile it dropped could never route: it would be listed by /v1/models and
+ * fail check-config. Mappings written in the YAML are kept as they are.
+ */
+function builtInSyntheticModels(profiles: RoutingProfile[]): Record<string, string> {
+  const profileIds = new Set(profiles.map((p) => p.id));
+  return Object.fromEntries(Object.entries(SYNTHETIC_MODEL_MAP).filter(([, profileId]) => profileIds.has(profileId)));
+}
+
 export interface ConfigLoadReport {
   /** The config exactly as loadConfig returns it, with later duplicate node definitions dropped. */
   config: EmberSynthConfig;
@@ -259,6 +270,10 @@ export function loadConfigWithReport(configPath?: string): ConfigLoadReport {
 
   const serverRaw = (rawConfig?.server as Record<string, unknown>) ?? {};
 
+  const profiles = rawConfig?.profiles
+    ? (rawConfig.profiles as Record<string, unknown>[]).map(normalizeProfile)
+    : DEFAULT_PROFILES;
+
   const config: EmberSynthConfig = {
     server: {
       // #21: an empty YAML host falls back too; Bun.serve binds every interface for ''.
@@ -269,12 +284,10 @@ export function loadConfigWithReport(configPath?: string): ConfigLoadReport {
     nodes: rawConfig?.nodes
       ? (rawConfig.nodes as Record<string, unknown>[]).map(normalizeNode)
       : DEFAULT_CONFIG.nodes,
-    profiles: rawConfig?.profiles
-      ? (rawConfig.profiles as Record<string, unknown>[]).map(normalizeProfile)
-      : DEFAULT_PROFILES,
+    profiles,
     policy: normalizePolicy(rawConfig?.policy),
     syntheticModels: {
-      ...SYNTHETIC_MODEL_MAP,
+      ...builtInSyntheticModels(profiles),
       ...((rawConfig?.syntheticModels as Record<string, string>) ?? {}),
     },
   };

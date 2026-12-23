@@ -322,6 +322,14 @@ syntheticModels:
   fusion-vision: vision
 ```
 
+The four built-in models above are added automatically for every profile the
+config defines, so a config that keeps the default profiles needs no
+`syntheticModels` block. A `profiles` list in the YAML replaces the default
+profiles, and then only the built-in models whose profile it defines are added
+(`private-only.yaml` gets `fusion-private` alone). Mappings written in
+`syntheticModels` are kept as written and override a built-in model of the same
+name; one that points at an undefined profile is a `check-config` error.
+
 ## Running locally
 
 ### Prerequisites
