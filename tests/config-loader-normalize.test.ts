@@ -195,6 +195,28 @@ describe('config loader: merges with the defaults (#22)', () => {
     });
   });
 
+  test('YAML profiles keep only the built-in synthetic models whose profile they define', () => {
+    const config = loadWith(writeConfig('profiles:\n  - id: private\n  - id: custom\nsyntheticModels:\n  my-model: custom\n'));
+    expect(config.syntheticModels).toEqual({ 'fusion-private': 'private', 'my-model': 'custom' });
+  });
+
+  test('a YAML mapping to a missing profile is kept so check-config can report it', () => {
+    const config = loadWith(writeConfig('profiles:\n  - id: private\nsyntheticModels:\n  fusion-auto: ghost\n  extra: nowhere\n'));
+    expect(config.syntheticModels).toEqual({ 'fusion-auto': 'ghost', 'fusion-private': 'private', extra: 'nowhere' });
+  });
+
+  test('YAML profiles that define every built-in id keep the whole built-in map', () => {
+    const config = loadWith(
+      writeConfig('profiles:\n  - id: vision\n  - id: private\n  - id: fast\n  - id: auto\n'),
+    );
+    expect(config.syntheticModels).toEqual({
+      'fusion-auto': 'auto',
+      'fusion-fast': 'fast',
+      'fusion-private': 'private',
+      'fusion-vision': 'vision',
+    });
+  });
+
   test('a partial YAML policy keeps the other default policy keys', () => {
     const config = loadWith(writeConfig('policy:\n  maxRetries: 5\n'));
     expect(config.policy).toEqual({

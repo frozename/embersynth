@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, test } from 'bun:test';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join, resolve } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 
 // Pins the embersynth CLI (src/cli/index.ts) by running it as a subprocess, the way
@@ -263,6 +263,35 @@ describe('cli check-config', () => {
     expect(run.stdout).toContain('Capabilities: (none)\n');
     expect(run.stdout).toContain('Config is valid (with warnings).');
     expect(run.code).toBe(0);
+  });
+});
+
+describe('cli check-config on the shipped example configs', () => {
+  const configDir = resolve(import.meta.dir, '..', 'config');
+  const examples = [
+    join(configDir, 'embersynth.example.yaml'),
+    ...readdirSync(join(configDir, 'examples'))
+      .filter((name) => name.endsWith('.yaml'))
+      .sort()
+      .map((name) => join(configDir, 'examples', name)),
+  ];
+
+  for (const example of examples) {
+    test(`${relative(configDir, example)} passes with exit 0`, async () => {
+      const run = await runCli('check-config', '--config', example);
+
+      expect(run.stdout).not.toContain('Errors (');
+      expect(run.code).toBe(0);
+    });
+  }
+
+  test('an example that replaces the profiles lists only the synthetic models it can route', async () => {
+    const run = await runCli('list-profiles', '--config', join(configDir, 'examples', 'private-only.yaml'));
+
+    expect(run.code).toBe(0);
+    expect(run.stdout.endsWith('Synthetic Model Mapping\n───────────────────────────────────────\n  fusion-private → private\n')).toBe(
+      true,
+    );
   });
 });
 
