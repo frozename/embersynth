@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadConfig, resolveConfigPath } from '../src/config/loader.js';
-import type { EmberSynthConfig } from '../src/types/index.js';
+import { NodeRegistry } from '../src/registry/registry.js';
+import { buildPlan } from '../src/router/planner.js';
+import type { EmberSynthConfig, RequestClassification } from '../src/types/index.js';
 
 // #22: pin env interpolation, the num() fallback, node defaults, duplicate
 // node ids and the default merges of src/config/loader.ts.
@@ -280,5 +282,128 @@ describe('config loader: policy coercion (#34)', () => {
     ]);
     expect(loadWith(writeConfig('policy:\n')).policy).toEqual(defaults);
     expect(loadWith(writeConfig('policy: 5\n')).policy).toEqual(defaults);
+  });
+});
+
+describe('config loader: profile coercion (#45)', () => {
+  const STRICT_YAML =
+    'nodes:\n  - id: a\n    capabilities: [reasoning]\n' +
+    'profiles:\n  - id: strict\n' +
+    '    allowDegradedNodes: "${ES_PIN_ALLOW_DEGRADED:-false}"\n' +
+    '    preferLowerPriority: "${ES_PIN_PREFER_LOW:-false}"\n' +
+    '    synthesisRequired: "false"\n' +
+    'syntheticModels:\n  m: strict\n';
+  const STRICT_VARS = { ES_PIN_ALLOW_DEGRADED: undefined, ES_PIN_PREFER_LOW: undefined };
+
+  /** One profile `strict` whose body is the given YAML lines (already indented by four spaces). */
+  function profileYaml(lines: string): string {
+    return `profiles:\n  - id: strict\n${lines}`;
+  }
+
+  test('interpolated "false" profile booleans become false', () => {
+    const profile = loadWith(writeConfig(STRICT_YAML), STRICT_VARS).profiles[0];
+    expect(profile.allowDegradedNodes).toBe(false);
+    expect(profile.preferLowerPriority).toBe(false);
+    expect(profile.synthesisRequired).toBe(false);
+  });
+
+  test('interpolated "true" profile booleans become true', () => {
+    const profile = loadWith(writeConfig(STRICT_YAML), { ES_PIN_ALLOW_DEGRADED: 'true', ES_PIN_PREFER_LOW: 'true' })
+      .profiles[0];
+    expect(profile.allowDegradedNodes).toBe(true);
+    expect(profile.preferLowerPriority).toBe(true);
+  });
+
+  test('interpolated numeric profile strings become numbers', () => {
+    const profile = loadWith(writeConfig(profileYaml('    maxStages: "${ES_PIN_MS:-2}"\n    maxLatencyMs: "750"\n')), {
+      ES_PIN_MS: undefined,
+    }).profiles[0];
+    expect(profile.maxStages).toBe(2);
+    expect(profile.maxLatencyMs).toBe(750);
+  });
+
+  test('native YAML booleans and numbers are kept as they are', () => {
+    const profile = loadWith(
+      writeConfig(
+        profileYaml(
+          '    allowDegradedNodes: true\n    preferLowerPriority: false\n    synthesisRequired: true\n    maxStages: 3\n    maxLatencyMs: 0\n',
+        ),
+      ),
+    ).profiles[0];
+    expect(profile.allowDegradedNodes).toBe(true);
+    expect(profile.preferLowerPriority).toBe(false);
+    expect(profile.synthesisRequired).toBe(true);
+    expect(profile.maxStages).toBe(3);
+    expect(profile.maxLatencyMs).toBe(0);
+  });
+
+  test('an absent, null or empty profile value stays unset so the routing default applies', () => {
+    const profile = loadWith(
+      writeConfig(
+        profileYaml('    allowDegradedNodes: "${ES_PIN_UNSET}"\n    synthesisRequired: ~\n    maxStages: ""\n    maxLatencyMs: "  "\n'),
+      ),
+      { ES_PIN_UNSET: undefined },
+    ).profiles[0];
+    expect(profile.allowDegradedNodes).toBeUndefined();
+    expect(profile.preferLowerPriority).toBeUndefined();
+    expect(profile.synthesisRequired).toBeUndefined();
+    expect(profile.maxStages).toBeUndefined();
+    expect(profile.maxLatencyMs).toBeUndefined();
+  });
+
+  test('a profile boolean that is not true or false fails the load and names the profile and key', () => {
+    expect(() => loadWith(writeConfig(profileYaml('    allowDegradedNodes: maybe\n')))).toThrow(
+      'Profile "strict": allowDegradedNodes must be true or false, got "maybe"',
+    );
+    expect(() => loadWith(writeConfig(profileYaml('    preferLowerPriority: 0\n')))).toThrow(
+      'Profile "strict": preferLowerPriority must be true or false, got 0',
+    );
+    expect(() =>
+      loadWith(writeConfig(profileYaml('    synthesisRequired: "${ES_PIN_SR}"\n')), { ES_PIN_SR: 'False' }),
+    ).toThrow('Profile "strict": synthesisRequired must be true or false, got "False"');
+  });
+
+  test('a profile number that is not numeric fails the load and names the profile and key', () => {
+    expect(() => loadWith(writeConfig(profileYaml('    maxLatencyMs: abc\n')))).toThrow(
+      'Profile "strict": maxLatencyMs must be a number, got "abc"',
+    );
+    expect(() =>
+      loadWith(writeConfig(profileYaml('    maxStages: "${ES_PIN_MS}"\n')), { ES_PIN_MS: 'two' }),
+    ).toThrow('Profile "strict": maxStages must be a number, got "two"');
+    expect(() => loadWith(writeConfig(profileYaml('    maxStages: [2]\n')))).toThrow(
+      'Profile "strict": maxStages must be a number, got [2]',
+    );
+    expect(() => loadWith(writeConfig(profileYaml('    maxStages: true\n')))).toThrow(
+      'Profile "strict": maxStages must be a number, got true',
+    );
+    expect(() => loadWith(writeConfig(profileYaml('    maxLatencyMs: .nan\n')))).toThrow(
+      'Profile "strict": maxLatencyMs must be a number, got NaN',
+    );
+  });
+
+  test('a profile without an id is named by its index in the error', () => {
+    expect(() =>
+      loadWith(writeConfig('profiles:\n  - id: ok\n  - label: Nameless\n    maxStages: lots\n')),
+    ).toThrow('Profile at index 1: maxStages must be a number, got "lots"');
+  });
+
+  test('allowDegradedNodes "false" from interpolation does not route to a degraded node', () => {
+    const config = loadWith(writeConfig(STRICT_YAML), STRICT_VARS);
+    const registry = new NodeRegistry();
+    registry.load(config.nodes);
+    registry.updateHealth('a', 'degraded');
+    const classification: RequestClassification = {
+      requiredCapabilities: ['reasoning'],
+      hasVisionContent: false,
+      hasEmbeddingRequest: false,
+      hasRetrievalNeed: false,
+      hasMemoryNeed: false,
+      hasToolUse: false,
+      estimatedComplexity: 'simple',
+      suggestedStages: [['reasoning']],
+    };
+    const result = buildPlan(classification, config.profiles[0], { ...config.policy, requireHealthy: true }, registry);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.type).toBe('no-nodes');
   });
 });

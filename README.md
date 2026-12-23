@@ -292,6 +292,13 @@ profiles:
     synthesisRequired: true
 ```
 
+Profile booleans (`preferLowerPriority`, `allowDegradedNodes`, `synthesisRequired`)
+accept `true`/`false` or the strings `"true"`/`"false"` that `${VAR}` interpolation
+produces; profile numbers (`maxLatencyMs`, `maxStages`) accept numeric strings. An
+empty value (for example an unset `${VAR}`) leaves the key unset. Any other value
+fails the load with an error naming the profile and key, and a hot reload keeps
+serving the previous config.
+
 ### Policy
 
 ```yaml
