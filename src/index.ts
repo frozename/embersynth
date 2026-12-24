@@ -52,10 +52,11 @@ const server = createServer(config, registry, {
       }
     : {}),
 });
+// Report the bound port: with port 0 the OS picks one and config.server.port stays 0.
 log.info('server started', {
   host: config.server.host,
-  port: config.server.port,
-  url: `http://${config.server.host}:${config.server.port}`,
+  port: server.port,
+  url: `http://${config.server.host}:${server.port}`,
   models: Object.keys(config.syntheticModels),
 });
 
