@@ -138,7 +138,10 @@ export function buildEmbersynthMcpServer(opts?: BuildServerOptions): McpServer {
 
   function ensureLive(): LiveState {
     if (live) return live;
-    const explicit = opts?.configPath ?? process.env.EMBERSYNTH_CONFIG;
+    // An empty or blank EMBERSYNTH_CONFIG (an unset ${VAR} in a client's env block) counts as
+    // unset, so the search path decides and reload rereads the file the search found.
+    const envPath = process.env.EMBERSYNTH_CONFIG;
+    const explicit = opts?.configPath ?? (envPath?.trim() ? envPath : undefined);
     const path = explicit ?? resolveConfigPath();
     const cfg = loadConfig(path);
     live = { path, config: cfg, registry: buildRegistry(cfg.nodes) };
