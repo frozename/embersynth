@@ -69,3 +69,16 @@ describe('mergeToolCallDeltas', () => {
     expect(map.get(1)?.id).toBe('call_2');
   });
 });
+
+describe('mergeToolCallDeltas malformed input (#22)', () => {
+  test('ignores a delta that is not JSON and keeps the calls merged so far', () => {
+    const map: ToolCallMap = new Map();
+    mergeToolCallDeltas(map, JSON.stringify([{ index: 0, id: 'call_1', function: { name: 'f', arguments: '{"a":' } }]));
+
+    mergeToolCallDeltas(map, TOOL_CALLS_MARKER + '[{"index": 0, "function": ');
+    mergeToolCallDeltas(map, 'not json at all');
+
+    expect(map.size).toBe(1);
+    expect(map.get(0)).toEqual({ id: 'call_1', type: 'function', function: { name: 'f', arguments: '{"a":' } });
+  });
+});

@@ -173,3 +173,27 @@ describe('evidence compression below the truncation marker (#15)', () => {
     });
   }
 });
+
+describe('evidence compression sentence selection (#22)', () => {
+  // Three sentences of more than 10 characters, padded with short fragments that
+  // the extractor drops, so the item is over the limit while the kept sentences
+  // leave room for more. With three sentences the "first three" and "last two"
+  // windows overlap; each sentence must still appear once.
+  const first = 'Alpha sentence number one.';
+  const second = 'Beta sentence number two.';
+  const third = 'Gamma sentence number three.';
+  const filler = ' Ok.'.repeat(20);
+  const content = `${first}${filler} ${second}${filler} ${third}`;
+  const kept = `${first} ${second} ${third}`;
+
+  test('keeps each sentence once, in order, when the overlapping windows repeat them', () => {
+    const maxLength = kept.length + second.length + third.length + 2;
+    expect(content.length).toBeGreaterThan(maxLength);
+
+    const policy: RoutingPolicy = { ...basePolicy, evidenceCompression: true, evidenceMaxLength: maxLength };
+    const item = compressEvidence(makeContentBundle(content), policy).items[0];
+
+    expect(item.content).toBe(kept);
+    expect(item.metadata).toEqual({ compressed: true, originalLength: content.length });
+  });
+});
